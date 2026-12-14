@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ScreenCast Pro</title>
+<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;min-height:100vh;padding:18px;
+ display:flex;align-items:center;justify-content:center;
+ background:#080e1b;color:white;font-family:Tahoma,Arial
+}
+.app{
+ width:100%;max-width:520px;padding:24px;
+ background:#121d30;border:1px solid #293d5d;
+ border-radius:22px;box-shadow:0 20px 70px #0008
+}
+h1{text-align:center;margin:0;font-size:27px}
+.sub{text-align:center;color:#91a4c2;font-size:13px;margin:10px 0 25px}
+.tabs{display:flex;gap:10px;margin-bottom:20px}
+button{
+ border:0;border-radius:12px;padding:15px;
+ background:#1769ff;color:white;font-weight:bold;
+ cursor:pointer;font-size:14px
+}
+button:disabled{opacity:.5}
+.tabs button{flex:1;background:#202d43}
+.tabs button.active{background:#1769ff}
+.panel{display:none}
+.panel.active{display:block}
+p{font-size:14px;color:#c0cde0;line-height:2}
+.action{width:100%;margin-top:10px}
+input{
+ width:100%;padding:16px;border-radius:12px;
+ background:#091323;border:1px solid #30415e;
+ color:white;text-align:center;font-size:24px;
+ letter-spacing:6px;margin:12px 0
+}
+.pin{
+ font-size:38px;letter-spacing:9px;text-align:center;
+ color:#55a0ff;font-weight:bold;padding:20px
+}
+.status{
+ background:#091323;border:1px solid #263650;
+ border-radius:12px;padding:14px;color:#b3c5df;
+ font-size:13px;text-align:center;margin-top:15px;
+ line-height:2;overflow-wrap:anywhere
+}
+video{
+ width:100%;background:#000;border-radius:14px;
+ margin-top:15px;display:none;max-height:65vh
+}
+.note{font-size:11px;color:#8498b7;line-height:2;margin-top:20px}
+</style>
+</head>
+<body>
+<div class="app">
+ <h1>ScreenCast Pro</h1>
+ <div class="sub">انتقال تصویر زنده کامپیوتر به آیفون</div>
+
+ <div class="tabs">
+  <button id="hostTab" class="active" onclick="showTab('host')">کامپیوتر</button>
+  <button id="viewTab" onclick="showTab('view')">آیفون</button>
+ </div>
+
+ <section id="host" class="panel active">
+  <p>در کامپیوتر روی شروع بزن و صفحه موردنظر را انتخاب کن.</p>
+  <button class="action" id="startBtn" onclick="startHost()">شروع اشتراک‌گذاری صفحه</button>
+  <div id="pinArea" style="display:none">
+   <div class="status">رمز ورود به اتاق:</div>
+   <div class="pin" id="pinText">------</div>
+   <button class="action" onclick="copyPin()">کپی رمز اتاق</button>
+  </div>
+  <div class="status" id="hostStatus">آماده ساخت اتاق</div>
+ </section>
+
+ <section id="view" class="panel">
+  <p>رمز شش‌رقمی کامپیوتر را وارد کن.</p>
+  <input id="roomPin" inputmode="numeric" maxlength="6" placeholder="000000">
+  <button class="action" id="joinBtn" onclick="joinRoom()">اتصال به اتاق</button>
+  <div class="status" id="viewStatus">آماده اتصال</div>
+  <video id="screenVideo" autoplay playsinline muted></video>
+  <button class="action" id="playBtn" style="display:none" onclick="playVideo()">پخش تصویر</button>
+  <button class="action" id="fullBtn" style="display:none" onclick="fullScreen()">نمایش تمام صفحه</button>
+ </section>
+
+ <div class="note">
+  هر دو دستگاه باید اینترنت داشته باشند. سایت باید با HTTPS باز شود.
+  در صورت امکان ابتدا هر دو دستگاه را به یک Wi-Fi وصل کن.
+ </div>
+</div>
+
+<script>
+let peer=null;
+let pc=null;
+let stream=null;
+let connection=null;
+let pin=null;
+let mode=null;
+let busy=false;
+
+const ICE_SERVERS=[
+ {urls:"stun:stun.l.google.com:19302"},
+ {urls:"stun:stun.cloudflare.com:3478"}
+];
+
+function showTab(name){
+ document.querySelectorAll(".panel").forEach(e=>e.classList.remove("active"));
+ document.querySelectorAll(".tabs button").forEach(e=>e.classList.remove("active"));
+ document.getElementById(name).classList.add("active");
+ document.getElementById(name==="host"?"hostTab":"viewTab").classList.add("active");
+}
+
+function status(id,msg){
+ document.getElementById(id).textContent=msg;
+}
+
+function makePeer(id){
+ return new Peer(id || undefined,{
+  debug:1,
+  config:{iceServers:ICE_SERVERS}
+ });
+}
+
+function waitForIce(pc){
+ return new Promise(resolve=>{
+  if(pc.iceGatheringState==="complete"){
+   resolve();
+   return;
+  }
+
+  let finished=false;
+  const finish=()=>{
+   if(finished)return;
+   finished=true;
+   pc.removeEventListener("icegatheringstatechange",check);
+   clearTimeout(timer);
+   resolve();
+  };
+
+  const check=()=>{
+   if(pc.iceGatheringState==="complete")finish();
+  };
+
+  const timer=setTimeout(finish,12000);
+  pc.addEventListener("icegatheringstatechange",check);
+ });
+}
+
+function setupPC(){
+ pc=new RTCPeerConnection({
+  iceServers:ICE_SERVERS,
+  bundlePolicy:"max-bundle"
+ });
+
+ pc.onconnectionstatechange=()=>{
+  const s=pc.connectionState;
+  status(mode==="host"?"hostStatus":"viewStatus","وضعیت ارتباط تصویری: "+s);
+ };
+
+ pc.oniceconnectionstatechange=()=>{
+  const s=pc.iceConnectionState;
+  console.log("ICE:",s);
+  if(s==="failed"){
+   status(mode==="host"?"hostStatus":"viewStatus",
+    "ارتباط شبکه تصویر ناموفق شد. احتمالاً به TURN نیاز است.");
+  }
+ };
+
+ return pc;
+}
+
+function sendData(data){
+ if(connection && connection.open){
+  connection.send(data);
+ }else{
+  throw new Error("ارتباط اتاق آماده نیست.");
+ }
+}
+
+function handlePeerErrors(p,id){
+ p.on("error",err=>{
+  status(id,"خطای سرور: "+(err.type||"unknown")+" - "+err.message);
+  document.getElementById(id==="hostStatus"?"startBtn":"joinBtn").disabled=false;
+ });
+ p.on("disconnected",()=>{
+  status(id,"ارتباط با سرور اتاق قطع شد.");
+ });
+}
+
+async function startHost(){
+ const btn=document.getElementById("startBtn");
+ btn.disabled=true;
+ mode="host";
+
+ status("hostStatus","در حال درخواست اجازه اشتراک صفحه...");
+
+ try{
+  if(!navigator.mediaDevices?.getDisplayMedia){
+   throw new Error("اشتراک صفحه در دسترس نیست. سایت باید HTTPS باشد.");
+  }
+
+  stream=await navigator.mediaDevices.getDisplayMedia({
+   video:{frameRate:{ideal:24,max:30}},
+   audio:false
+  });
+
+  status("hostStatus","صفحه انتخاب شد. در حال ساخت اتاق...");
+
+  pin=String(Math.floor(100000+Math.random()*900000));
+  peer=makePeer("screencast-"+pin);
+  handlePeerErrors(peer,"hostStatus");
+
+  peer.on("open",()=>{
+   document.getElementById("pinArea").style.display="block";
+   document.getElementById("pinText").textContent=pin;
+   status("hostStatus","اتاق آماده است. اکنون رمز را در آیفون وارد کن.");
+  });
+
+  peer.on("connection",conn=>{
+   if(connection){
+    conn.close();
+    return;
+   }
+
+   connection=conn;
+
+   conn.on("open",async()=>{
+    try{
+     status("hostStatus","آیفون متصل شد. در حال آماده‌سازی تصویر...");
+     setupPC();
+
+     stream.getTracks().forEach(track=>{
+      pc.addTrack(track,stream);
+     });
+
+     const offer=await pc.createOffer();
+     await pc.setLocalDescription(offer);
+
+     status("hostStatus","در حال آماده‌سازی مسیر انتقال تصویر...");
+     await waitForIce(pc);
+
+     sendData({
+      type:"offer",
+      sdp:pc.localDescription
+     });
+
+     status("hostStatus","اطلاعات تصویر ارسال شد. منتظر پاسخ آیفون...");
+    }catch(e){
+     status("hostStatus","خطا در ارسال تصویر: "+e.message);
+    }
+   });
+
+   conn.on("data",async data=>{
+    try{
+     if(data.type==="answer"){
+      await pc.setRemoteDescription(data.sdp);
+      status("hostStatus","پاسخ دریافت شد. در حال برقراری تصویر...");
+     }
+    }catch(e){
+     status("hostStatus","خطای دریافت پاسخ: "+e.message);
+    }
+   });
+
+   conn.on("close",()=>{
+    if(pc){pc.close();pc=null;}
+    connection=null;
+    status("hostStatus","تماشاگر قطع شد. اتاق آماده ورود مجدد است.");
+   });
+  });
+
+  stream.getVideoTracks()[0].addEventListener("ended",()=>{
+   status("hostStatus","اشتراک‌گذاری صفحه متوقف شد.");
+   if(peer)peer.destroy();
+   btn.disabled=false;
+   document.getElementById("pinArea").style.display="none";
+  });
+
+ }catch(e){
+  status("hostStatus","خطا: "+e.message);
+  btn.disabled=false;
+  if(stream){
+   stream.getTracks().forEach(t=>t.stop());
+   stream=null;
+  }
+ }
+}
+
+async function joinRoom(){
+ const entered=document.getElementById("roomPin").value.trim();
+ const btn=document.getElementById("joinBtn");
+
+ if(!/^\d{6}$/.test(entered)){
+  status("viewStatus","رمز باید دقیقاً شش رقم باشد.");
+  return;
+ }
+
+ btn.disabled=true;
+ mode="viewer";
+ status("viewStatus","در حال اتصال به سرور...");
+
+ try{
+  peer=makePeer();
+  handlePeerErrors(peer,"viewStatus");
+
+  peer.on("open",()=>{
+   status("viewStatus","سرور آماده است. در حال پیدا کردن اتاق...");
+   connection=peer.connect("screencast-"+entered,{reliable:true});
+
+   connection.on("open",()=>{
+    status("viewStatus","به اتاق وصل شدی. منتظر اطلاعات تصویر...");
+   });
+
+   connection.on("data",async data=>{
+    if(data.type!=="offer")return;
+
+    try{
+     status("viewStatus","اطلاعات تصویر دریافت شد. در حال آماده‌سازی...");
+     setupPC();
+
+     pc.ontrack=event=>{
+      const video=document.getElementById("screenVideo");
+      video.srcObject=event.streams[0];
+      video.style.display="block";
+
+      document.getElementById("playBtn").style.display="block";
+      document.getElementById("fullBtn").style.display="block";
+
+      status("viewStatus","تصویر دریافت شد. اگر نمایش شروع نشد، دکمه پخش را بزن.");
+      video.play().catch(()=>{
+       status("viewStatus","برای شروع نمایش، روی دکمه پخش تصویر بزن.");
+      });
+     };
+
+     await pc.setRemoteDescription(data.sdp);
+
+     const answer=await pc.createAnswer();
+     await pc.setLocalDescription(answer);
+
+     status("viewStatus","در حال آماده‌سازی پاسخ تصویری...");
+     await waitForIce(pc);
+
+     sendData({
+      type:"answer",
+      sdp:pc.localDescription
+     });
+
+     status("viewStatus","پاسخ ارسال شد. در حال دریافت تصویر...");
+    }catch(e){
+     status("viewStatus","خطای تصویر: "+e.message);
+     btn.disabled=false;
+    }
+   });
+
+   connection.on("close",()=>{
+    status("viewStatus","ارتباط با کامپیوتر قطع شد.");
+    btn.disabled=false;
+   });
+  });
+
+ }catch(e){
+  status("viewStatus","خطا: "+e.message);
+  btn.disabled=false;
+ }
+}
+
+function playVideo(){
+ const video=document.getElementById("screenVideo");
+ video.play().then(()=>{
+  status("viewStatus","پخش تصویر فعال شد.");
+ }).catch(e=>{
+  status("viewStatus","پخش ناموفق بود: "+e.message);
+ });
+}
+
+function fullScreen(){
+ const video=document.getElementById("screenVideo");
+ if(video.requestFullscreen)video.requestFullscreen();
+ else if(video.webkitEnterFullscreen)video.webkitEnterFullscreen();
+}
+
+function copyPin(){
+ if(!pin)return;
+ navigator.clipboard.writeText(pin).then(()=>{
+  status("hostStatus","رمز کپی شد.");
+ }).catch(()=>{
+  status("hostStatus","رمز را به‌صورت دستی کپی کن.");
+ });
+}
+</script>
+</body>
+</html>
